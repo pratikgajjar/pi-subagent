@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { openPicker, registerParent } from "./parent.ts";
-import { hasInboxMessages, inboxDir, type InboxMessage, readMetadata, updateMetadata } from "./shared.ts";
+import { hasInboxMessages, inboxDir, type InboxMessage, pidIsLive, readMetadata, updateMetadata } from "./shared.ts";
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
 
@@ -14,7 +14,12 @@ function isInboxMessage(value: unknown): value is InboxMessage {
 }
 
 export default function subagentExtension(pi: ExtensionAPI) {
-	const runDir = process.env.PI_SUBAGENT_RUN_DIR;
+	// A pi started inside a child (a test, a replay, `pi -p`) inherits its env. Only the process
+	// that holds the run, or the first one to claim it, is the child; any other pi is an ordinary
+	// session, so it can't overwrite the child's pid or mark it exited when it quits.
+	const envRunDir = process.env.PI_SUBAGENT_RUN_DIR;
+	const holder = envRunDir ? readMetadata(envRunDir)?.pid : undefined;
+	const runDir = holder && holder !== process.pid && pidIsLive(holder) ? undefined : envRunDir;
 	if (!runDir) {
 		pi.on("resources_discover", () => ({ skillPaths: [join(packageDir, "skills")] }));
 	}
