@@ -65,6 +65,7 @@ subagent send a1b2c3 "Focus on error handling"
 subagent send a1b2c3 --follow-up "Then summarize"
 subagent wait a1b2c3
 subagent stop a1b2c3
+subagent adopt --from 01a2345   # take over a closed session's children
 subagent list
 ```
 

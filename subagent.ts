@@ -316,7 +316,9 @@ function adoptSubagents(args: string[]): void {
 	} else usage();
 	if (runs.length === 0) fail("No subagents to adopt");
 	for (const run of runs) {
-		updateMetadata(run.runDir, { parentSessionId: sessionId, parentSessionFile: process.env.PI_SESSION_FILE || undefined });
+		// Not suspended: its old parent may have failed to stop it, and a suspended run whose pid
+		// is stale gets relaunched on this session's next start, beside the copy still running.
+		updateMetadata(run.runDir, { parentSessionId: sessionId, parentSessionFile: process.env.PI_SESSION_FILE || undefined, suspended: undefined });
 		process.stdout.write(`Adopted ${runDisplayName(run)}  ${effectiveRunState(run)}\n`);
 	}
 }
