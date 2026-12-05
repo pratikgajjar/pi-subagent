@@ -294,10 +294,18 @@ export function runTarget(metadata: RunMetadata): string | undefined {
 export function killRun(metadata: RunMetadata): void {
 	if (metadata.tmuxMode !== "window") {
 		spawnSync("tmux", ["kill-session", "-t", metadata.tmuxSession], { stdio: "ignore" });
-		return;
+	} else {
+		const window = runWindow(metadata);
+		if (window) spawnSync("tmux", ["kill-window", "-t", window], { stdio: "ignore" });
 	}
-	const window = runWindow(metadata);
-	if (window) spawnSync("tmux", ["kill-window", "-t", window], { stdio: "ignore" });
+	// The tmux call only reaches the default server; a child left on another server keeps running.
+	if (metadata.pid && pidIsLive(metadata.pid)) {
+		try {
+			process.kill(metadata.pid, "SIGTERM");
+		} catch {
+			/* gone meanwhile */
+		}
+	}
 }
 
 export function renameRunWindow(metadata: RunMetadata): void {

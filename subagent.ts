@@ -44,6 +44,7 @@ function usage(): never {
   subagent send <handle> [--follow-up] <message>
   subagent wait <handle> [--timeout <seconds>]
   subagent stop <handle>
+  subagent adopt (<handle> | --from <parent-session-id>)
   subagent list`);
 }
 
@@ -301,6 +302,25 @@ async function stopSubagent(args: string[]): Promise<void> {
 	if (archived) process.stdout.write(`Transcript: ${archived}\n`);
 }
 
+/** Move children to this session, e.g. after a handover, so their reports and `list` come here. */
+function adoptSubagents(args: string[]): void {
+	const sessionId = process.env.PI_SESSION_ID;
+	if (!sessionId) fail("adopt runs inside a pi session (PI_SESSION_ID is unset)");
+	let runs: RunMetadata[];
+	if (args[0] === "--from" && args.length === 2) {
+		const from = args[1];
+		if (from.length < 7) fail("--from needs at least 7 characters of the parent's session id");
+		runs = listRuns().filter((run) => run.parentSessionId?.startsWith(from) || run.parentSessionId?.endsWith(from));
+	} else if (args.length === 1) {
+		runs = [getRun(args[0])];
+	} else usage();
+	if (runs.length === 0) fail("No subagents to adopt");
+	for (const run of runs) {
+		updateMetadata(run.runDir, { parentSessionId: sessionId, parentSessionFile: process.env.PI_SESSION_FILE || undefined });
+		process.stdout.write(`Adopted ${runDisplayName(run)}  ${effectiveRunState(run)}\n`);
+	}
+}
+
 function listSubagents(args: string[]): void {
 	if (args.length !== 0) usage();
 	const runs = listRuns(process.env.PI_SESSION_ID || undefined);
@@ -336,6 +356,9 @@ async function main(): Promise<void> {
 			break;
 		case "stop":
 			await stopSubagent(args);
+			break;
+		case "adopt":
+			adoptSubagents(args);
 			break;
 		case "list":
 			listSubagents(args);
