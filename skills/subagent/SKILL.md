@@ -5,7 +5,7 @@ description: Spawn and communicate with observable Pi subagents for second opini
 
 # Subagent
 
-Use the `subagent` CLI to delegate work to a separate Pi process with its own context. Inside tmux the child opens as a detached window in your tmux session, named after `--name`; outside tmux it gets its own tmux session. Managed subagents cannot spawn nested subagents, and this skill is not loaded into their sessions.
+Use the `subagent` CLI to delegate work to a separate Pi session with its own context. Sova starts the child as a headless session under yours and runs it as its messages arrive; its Sova page is where you watch it. Subagents cannot spawn nested subagents.
 
 ## Spawn
 
@@ -15,7 +15,7 @@ Give each child a short, descriptive name. The name appears in the parent UI, wh
 subagent spawn --name implementation --prompt "Complete task"
 ```
 
-By default, the child inherits the current Pi provider, model, and reasoning level from the bash environment. Use `--provider`, `--model`, or `--thinking` only when deliberately choosing a different configuration, for example a faster model for simple investigation or a stronger model for difficult review. Never pass `$PI_PROVIDER`, `$PI_MODEL`, or `$PI_REASONING_LEVEL` back to the CLI explicitly.
+By default, the child inherits the current Pi provider, model, and reasoning level from the bash environment (auto/default when unset). Use `--provider`, `--model`, or `--thinking` only when deliberately choosing a different configuration, for example a faster model for simple investigation or a stronger model for difficult review. Never pass `$PI_PROVIDER`, `$PI_MODEL`, or `$PI_REASONING_LEVEL` back to the CLI explicitly.
 
 `--cwd` defaults to the current directory. Repeat `--prompt` and `--file` as needed; Pi receives all of them in the first user turn. Run `subagent spawn` directly without piping or redirecting its concise output.
 
@@ -53,11 +53,11 @@ Three additional built-in tools are available but off by default:
 - `--no-prompt-templates` - Disable prompt-template commands. Usually unnecessary, but useful when testing a minimal child environment.
 - `--no-context-files` - Ignore repository instruction files such as `AGENTS.md` and `CLAUDE.md`. Use only when those instructions would bias an independent investigation. Do not use for implementation unless intentionally bypassing repository guidance.
 
-Spawn prints a random handle and where the child runs (`Window: <session>:<name>`, or a tmux attach command). Keep the handle for later commands. Subagents persist after their current turn completes: `wait`, completion, and becoming idle do not terminate them. They survive `/reload`. When the spawning Pi session quits or is replaced, they are suspended and relaunched idle with their history when that session is resumed. They are only removed by `subagent stop`.
+Spawn prints a random handle, the child's `#s-` tag and its page (`Page: <url>`). Keep the handle for later commands. A child is a session of its own: it outlives its turn, your `/reload` and your quitting, and its next message resumes it with its history.
 
 ## Completion messages
 
-When a child finishes, fails, or exits, this session receives a `subagent-result` message with the child's reply (up to 1,500 characters) and starts a turn if it is idle. Children that finish together arrive in one message. So after spawning independent children, end your turn when you have nothing else to do; do not block on `wait` or poll `status`. A result that `wait` already printed is not sent again.
+Each time a child finishes a run, Sova delivers its reply to this session as a message from `subagent <name>`, and resumes this session if it is idle. So after spawning independent children, end your turn when you have nothing else to do; do not block on `wait` or poll `status`. A run you stopped sends nothing.
 
 ## Inspect and wait
 
@@ -69,7 +69,7 @@ subagent wait <handle>
 
 Run `subagent list` at any time to rediscover active subagents and their handles, names, and current states if you no longer remember them.
 
-Use `wait` when you need a child's answer within the current turn, or the full reply after a truncated completion message. `wait` follows the durable session state and prints the latest final assistant response. Run it directly so the bash tool returns that response; do not redirect it to a file or pipe it unless the user explicitly asks for an artifact. Do not infer completion from captured terminal text. Set the bash timeout above `wait`'s default 1800-second deadline.
+Use `wait` only when you need a child's answer within the current turn. `wait` follows the durable session state and prints the latest final assistant response. Run it directly so the bash tool returns that response; do not redirect it to a file or pipe it unless the user explicitly asks for an artifact. Do not infer completion from captured terminal text. Set the bash timeout above `wait`'s default 1800-second deadline.
 
 ## Communicate
 
@@ -84,7 +84,7 @@ subagent send <handle> "message"
 subagent send <handle> --follow-up "message"
 ```
 
-Names are 1–64 characters and need not be unique. Messages use the subagent extension's control inbox; do not use `tmux send-keys`.
+Names are 1–64 characters. `send` is a `tell` to the child; `tell` with its `#s-` tag works the same.
 
 ## Stop
 
@@ -92,6 +92,6 @@ Names are 1–64 characters and need not be unique. Messages use the subagent ex
 subagent stop <handle>
 ```
 
-Taking over from another session (a handover): `subagent adopt --from <its session id>` moves its children to you, so their reports reach you. Explicitly stop every subagent when it is no longer needed; do not leave completed subagents running idle. This closes the child's tmux window or session, saves its transcript in Pi's normal session store, and removes the run metadata. The command prints the transcript path; resume it with `pi --session <path>`. If archiving fails, the run directory stays intact and the command reports an error. Keep an idle subagent alive only when concrete follow-up work is expected, then stop it afterward.
+Stop each subagent once its result is used: this stops its run if one is going (only the session that started it may) and drops it from `list`. Its transcript stays in Pi's session store; the command prints the path.
 
-The interactive `/subagent` command, or Left on an empty prompt, lists active subagents spawned by the current Pi session with their state, window, model, and task. Inside tmux, selecting one switches the current tmux client to the child's window. Outside tmux it suspends the current Pi TUI and attaches to the child's session; detaching returns to the parent Pi.
+The interactive `/subagent` command, or Left on an empty prompt, lists this session's subagents with their state, model, and task, and shows the selected one's page.

@@ -1,14 +1,9 @@
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { DynamicBorder, type ExtensionAPI, type ExtensionContext, keyHint } from "@earendil-works/pi-coding-agent";
-import { Container, type SelectItem, SelectList, Text, type TUI } from "@earendil-works/pi-tui";
+import { Container, type SelectItem, SelectList, Text } from "@earendil-works/pi-tui";
 import {
 	assistantText,
 	effectiveRunState,
-	killRun,
-	launchRun,
 	listRuns,
-	liveRunChecker,
 	readTurnResult,
 	readMetadata,
 	removeRunDir,
@@ -17,9 +12,7 @@ import {
 	runLocation,
 	type RunMetadata,
 	type RunState,
-	runTarget,
 	updateMetadata,
-	waitForRunShutdown,
 } from "./shared.ts";
 import { ActivityTracker, formatDuration, renderWidget, type WidgetRow } from "./widget.ts";
 
@@ -35,11 +28,10 @@ function stateIcon(state: RunState): string {
 	return isActive(state) ? "●" : state === "idle" ? "✓" : state === "error" ? "✗" : "·";
 }
 
-/** Select a child of this session and switch to its window, or attach to its session outside tmux. */
+/** List this session's children and show the selected one's page. */
 export async function openPicker(ctx: ExtensionContext): Promise<void> {
-	const isLive = liveRunChecker();
 	const runs = listRuns(ctx.sessionManager.getSessionId())
-		.map((run) => ({ run, state: effectiveRunState(run, isLive) }))
+		.map((run) => ({ run, state: effectiveRunState(run) }))
 		.filter(({ state }) => state !== "exited");
 	if (runs.length === 0) {
 		ctx.ui.notify("No active subagents spawned by this session", "info");
@@ -51,16 +43,14 @@ export async function openPicker(ctx: ExtensionContext): Promise<void> {
 	const items: SelectItem[] = runs.map(({ run, state }) => {
 		const since = run.stateSince ? Date.parse(run.stateSince) : Number.NaN;
 		const elapsed = Number.isNaN(since) ? "" : ` ${formatDuration(now - since)}`;
-		const where = runLocation(run).replace(/^Window: /, "");
+		const where = runLocation(run).replace(/^Page: /, "");
 		return {
 			value: run.handle,
 			label: `${stateIcon(state)} ${(run.name ?? run.handle).slice(0, nameWidth).padEnd(nameWidth)}  ${state}${elapsed}`,
 			description: [where, `${run.model} ${run.thinking}`, run.task].filter(Boolean).join(" · "),
 		};
 	});
-	let tui: TUI | undefined;
 	const selected = await ctx.ui.custom<string | undefined>((customTui, theme, _keybindings, done) => {
-		tui = customTui;
 		const list = new SelectList(items, Math.min(items.length, 10), {
 			selectedPrefix: (text) => theme.fg("accent", text),
 			selectedText: (text) => theme.fg("accent", text),
@@ -73,11 +63,11 @@ export async function openPicker(ctx: ExtensionContext): Promise<void> {
 
 		const container = new Container();
 		container.addChild(new DynamicBorder((text: string) => theme.fg("accent", text)));
-		container.addChild(new Text(theme.fg("accent", theme.bold("Attach to subagent")), 1, 0));
+		container.addChild(new Text(theme.fg("accent", theme.bold("Subagents")), 1, 0));
 		container.addChild(list);
 		container.addChild(
 			new Text(
-				theme.fg("dim", `${keyHint("tui.select.confirm", "attach")}  ${keyHint("tui.select.cancel", "cancel")}`),
+				theme.fg("dim", `${keyHint("tui.select.confirm", "show its page")}  ${keyHint("tui.select.cancel", "cancel")}`),
 				1,
 				0,
 			),
@@ -93,37 +83,9 @@ export async function openPicker(ctx: ExtensionContext): Promise<void> {
 			},
 		};
 	});
-	if (!selected || !tui) return;
+	if (!selected) return;
 	const run = runs.find(({ run: candidate }) => candidate.handle === selected)?.run;
-	if (!run) return;
-	const target = runTarget(run);
-	if (!target) {
-		ctx.ui.notify(`${run.handle} is not running`, "error");
-		return;
-	}
-
-	const runTmux = (args: string[]) =>
-		new Promise<number | null>((resolveExit) => {
-			const child = spawn("tmux", args, { stdio: "inherit" });
-			child.on("error", () => resolveExit(null));
-			child.on("close", resolveExit);
-		});
-
-	if (process.env.TMUX) {
-		// Switch the client to the session, then select the child's window in it.
-		const exitCode = await runTmux(["switch-client", "-t", target, ";", "select-window", "-t", target]);
-		if (exitCode !== 0) ctx.ui.notify(`Could not switch to ${run.handle}`, "error");
-		return;
-	}
-
-	tui.stop();
-	try {
-		const exitCode = await runTmux(["select-window", "-t", target, ";", "attach-session", "-t", target]);
-		if (exitCode !== 0) process.stderr.write(`Could not attach to ${run.handle}\n`);
-	} finally {
-		tui.start();
-		tui.requestRender(true);
-	}
+	if (run) ctx.ui.notify(`${runDisplayName(run)}: ${runLocation(run)}`, "info");
 }
 
 /** The message a parent receives when one child finishes, fails, or exits. */
@@ -142,8 +104,9 @@ export function finishedReport(run: RunMetadata, state: RunState, activeMs: numb
 }
 
 /**
- * Parent-side behaviour: relaunch suspended children, show the widget, tell the parent when
- * a child finishes, open the picker with Left on an empty prompt, and suspend children on quit.
+ * Parent-side behaviour: show the widget, open the picker with Left on an empty prompt, and
+ * report the finish of an older tmux child. Sova reports a Sova child's runs itself, and a
+ * child is never stopped when its parent quits: it is a session of its own.
  */
 export function registerParent(pi: ExtensionAPI): void {
 	let context: ExtensionContext | undefined;
@@ -222,10 +185,10 @@ export function registerParent(pi: ExtensionAPI): void {
 	const monitor = (): void => {
 		const ctx = context;
 		if (!ctx) return;
-		const isLive = liveRunChecker();
 		const now = Date.now();
-		const runs = listRuns(ctx.sessionManager.getSessionId()).map((run) => ({ run, state: effectiveRunState(run, isLive) }));
+		const runs = listRuns(ctx.sessionManager.getSessionId()).map((run) => ({ run, state: effectiveRunState(run) }));
 		for (const { run, state } of runs) {
+			if (run.sova) continue; // Sova delivers its report
 			const previous = seen.get(run.handle);
 			seen.set(run.handle, previous?.state === state && previous.stateSince === run.stateSince
 				? previous : { state, since: now, stateSince: run.stateSince });
@@ -258,23 +221,6 @@ export function registerParent(pi: ExtensionAPI): void {
 	};
 
 	pi.on("session_start", (_event, ctx) => {
-		// Relaunch children that were suspended when this session was last quit or switched away from.
-		for (const run of listRuns(ctx.sessionManager.getSessionId())) {
-			if (!run.suspended || runIsLive(run)) continue;
-			if (!existsSync(run.sessionFile)) {
-				cleanup(run, ctx);
-				continue;
-			}
-			const starting = updateMetadata(run.runDir, { state: "starting", error: undefined }) ?? run;
-			try {
-				launchRun(starting);
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				updateMetadata(run.runDir, { state: "error", error: message });
-				if (ctx.hasUI) ctx.ui.notify(`Could not resume subagent ${runDisplayName(run)}: ${message}`, "error");
-			}
-		}
-
 		context = ctx;
 		startedAt = Date.now();
 		seen.clear();
@@ -306,16 +252,9 @@ export function registerParent(pi: ExtensionAPI): void {
 		widgetShown = false;
 		ctx.ui.setWidget("subagents", undefined);
 		if (event.reason === "reload") return;
-		// Suspend running children: stop the process but keep transcript and metadata so resuming this
-		// session relaunches them. Archive transcripts of children that already exited on their own.
+		// Archive older children that exited on their own; a live child keeps running.
 		for (const run of listRuns(ctx.sessionManager.getSessionId())) {
-			if (!runIsLive(run)) {
-				if (!run.suspended) cleanup(run, ctx);
-				continue;
-			}
-			updateMetadata(run.runDir, { suspended: true });
-			killRun(run);
-			await waitForRunShutdown(run.runDir);
+			if (!run.sova && !run.suspended && !runIsLive(run)) cleanup(run, ctx);
 		}
 	});
 }

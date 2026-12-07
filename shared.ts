@@ -1,6 +1,4 @@
-import { spawnSync } from "node:child_process";
 import {
-	accessSync,
 	constants,
 	copyFileSync,
 	existsSync,
@@ -9,6 +7,7 @@ import {
 	readdirSync,
 	renameSync,
 	rmSync,
+	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -28,19 +27,23 @@ export interface RunMetadata {
 	pid?: number;
 	/** Transcript leaf before the logical turn, including automatic continuations. */
 	turnStartId?: string | null;
-	/** The child's own tmux session, or in window mode the session that hosts its window. */
-	tmuxSession: string;
-	/** "window": the child runs in a window of the parent's tmux session, marked with `@pi-subagent`. */
+	/** A Sova session (every child spawned now): Sova runs it headless as its messages arrive. */
+	sova?: boolean;
+	/** The child's Sova page. */
+	page?: string;
+	/** Children from before Sova ran them lived in tmux; kept only to read their metadata. */
+	tmuxSession?: string;
 	tmuxMode?: "window";
 	runDir: string;
+	/** The child's transcript; "" for a Sova child until its first run writes it. */
 	sessionFile: string;
 	cwd: string;
 	provider: string;
 	model: string;
 	thinking: string;
-	/** Extra pi CLI flags (tools, isolation) reused when the run is relaunched. */
+	/** Extra pi CLI flags (tools, isolation); Sova applies them to every run. */
 	launchArgs?: string[];
-	/** Set by the parent when it stops the child on quit or session switch; the child is relaunched on resume. */
+	/** Set on older tmux children a parent suspended; no longer written. */
 	suspended?: boolean;
 	state: RunState;
 	/** When `state` last changed; `updateMetadata` keeps it current. */
@@ -121,7 +124,6 @@ export function readMetadata(runDir: string): RunMetadata | undefined {
 			metadata.version !== 1 ||
 			typeof metadata.handle !== "string" ||
 			(metadata.name !== undefined && !isValidRunName(metadata.name)) ||
-			typeof metadata.tmuxSession !== "string" ||
 			typeof metadata.sessionFile !== "string" ||
 			typeof metadata.runDir !== "string"
 		) {
@@ -210,51 +212,6 @@ export function removeRunDir(runDir: string): string | undefined {
 	return archived;
 }
 
-export function tmuxSessionExists(session: string): boolean {
-	return spawnSync("tmux", ["has-session", "-t", session], { stdio: "ignore" }).status === 0;
-}
-
-/** Window option that marks a child's window with its handle. */
-export const WINDOW_MARK = "@pi-subagent";
-
-function tmuxOutput(args: string[]): string | undefined {
-	const result = spawnSync("tmux", args, { encoding: "utf8" });
-	return result.status === 0 ? result.stdout.trim() : undefined;
-}
-
-/**
- * The tmux session that hosts a child's window: the calling pane's session when the caller runs inside tmux,
- * else PI_SUBAGENT_TMUX_SESSION, else the session tmux treats as current (the most recently used client's).
- * Callers outside tmux (daemons, relays) then still put children beside the user's windows, not in loose sessions.
- */
-function hostSession(): { id: string; name: string } | undefined {
-	const pane = process.env.TMUX ? process.env.TMUX_PANE : undefined;
-	const named = process.env.PI_SUBAGENT_TMUX_SESSION;
-	const target = pane ? ["-t", pane] : named ? ["-t", `=${named}:`] : [];
-	const [id, name] = (tmuxOutput(["display-message", "-p", ...target, "#{session_id}\t#{session_name}"]) ?? "").split("\t");
-	return id && name && !name.startsWith("pi-subagent-") ? { id, name } : undefined;
-}
-
-/** The child's name as a tmux window name: `:` and `.` separate tmux targets, so they become `-`. */
-export function windowName(metadata: RunMetadata): string {
-	const name = (metadata.name ?? "").replace(/[\s:.]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
-	return name || `sub-${metadata.handle}`;
-}
-
-/**
- * The window id of a window-mode run. Found by its mark, not a stored id: tmux reuses
- * window ids after a server restart, and a stale id could name one of the user's windows.
- */
-export function runWindow(metadata: RunMetadata): string | undefined {
-	if (metadata.tmuxMode !== "window") return undefined;
-	const windows = tmuxOutput(["list-windows", "-a", "-F", `#{window_id}\t#{${WINDOW_MARK}}`]) ?? "";
-	for (const line of windows.split("\n")) {
-		const [id, handle] = line.split("\t");
-		if (id && handle === metadata.handle) return id;
-	}
-	return undefined;
-}
-
 export function pidIsLive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
@@ -265,137 +222,111 @@ export function pidIsLive(pid: number): boolean {
 	}
 }
 
-export function runIsLive(metadata: RunMetadata): boolean {
-	return metadata.pid ? pidIsLive(metadata.pid) : liveRunChecker()(metadata);
+/** Sova's address on this box. */
+export function sovaURL(): string {
+	return (process.env.SOVA_URL || "http://127.0.0.1:7717").replace(/\/+$/, "");
 }
 
-/** Check PIDs, with one pane listing for older children that did not publish a PID. */
-export function liveRunChecker(): (metadata: RunMetadata) => boolean {
-	const panes = tmuxOutput(["list-panes", "-a", "-F", `#{session_name}\t#{${WINDOW_MARK}}\t#{pane_dead}`]);
-	const marked = new Set<string>();
-	const sessions = new Set<string>();
-	for (const line of (panes ?? "").split("\n")) {
-		const [session, handle, dead] = line.split("\t");
-		if (dead !== "0") continue;
-		sessions.add(session);
-		if (handle) marked.add(handle);
-	}
-	return (metadata) => metadata.pid ? pidIsLive(metadata.pid)
-		// A failed tmux query alone is not proof of an exit.
-		: panes === undefined || (metadata.tmuxMode === "window" ? marked.has(metadata.handle) : sessions.has(metadata.tmuxSession));
-}
-
-/** The tmux target that shows the child: its window id or its own session. */
-export function runTarget(metadata: RunMetadata): string | undefined {
-	return metadata.tmuxMode === "window" ? runWindow(metadata) : metadata.tmuxSession;
-}
-
-/** Close the child's window or session. Never touches a window without the run's mark. */
-export function killRun(metadata: RunMetadata): void {
-	if (metadata.tmuxMode !== "window") {
-		spawnSync("tmux", ["kill-session", "-t", metadata.tmuxSession], { stdio: "ignore" });
-	} else {
-		const window = runWindow(metadata);
-		if (window) spawnSync("tmux", ["kill-window", "-t", window], { stdio: "ignore" });
-	}
-	// The tmux call only reaches the default server; a child left on another server keeps running.
-	if (metadata.pid && pidIsLive(metadata.pid)) {
-		try {
-			process.kill(metadata.pid, "SIGTERM");
-		} catch {
-			/* gone meanwhile */
-		}
-	}
-}
-
-export function renameRunWindow(metadata: RunMetadata): void {
-	const window = runWindow(metadata);
-	if (window) spawnSync("tmux", ["rename-window", "-t", window, windowName(metadata)], { stdio: "ignore" });
-}
-
-/** One line that tells the user where the child runs. */
-export function runLocation(metadata: RunMetadata): string {
-	return metadata.tmuxMode === "window"
-		? `Window: ${metadata.tmuxSession}:${windowName(metadata)}`
-		: `Attach: tmux attach -t ${metadata.tmuxSession}`;
-}
-
-/**
- * Start the child pi process for a run. Inside tmux it opens a detached window in the
- * caller's session; outside tmux it opens its own session. The placement is written to
- * the metadata before the child starts. `initialArgs` are only passed on first spawn.
- */
-export function launchRun(metadata: RunMetadata, initialArgs: string[] = []): RunMetadata {
-	// A resumed child must not inherit the old process identity.
-	metadata = updateMetadata(metadata.runDir, { pid: undefined }) ?? metadata;
-	let launcher = "pi";
-	const testLauncher = join(metadata.cwd, "pi-test.sh");
+/** A call to Sova as this pi session (X-Pi-SessionID), answered as JSON or text. */
+export async function sova(path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown>; text: string }> {
+	const headers: Record<string, string> = { "Content-Type": "application/json" };
+	if (process.env.PI_SESSION_ID) headers["X-Pi-SessionID"] = process.env.PI_SESSION_ID;
+	let response: Response;
 	try {
-		accessSync(testLauncher, constants.X_OK);
-		launcher = testLauncher;
-	} catch {
-		// Use the installed pi executable.
+		response = await fetch(`${sovaURL()}${path}`, { method: "POST", headers, body: JSON.stringify(body ?? {}) });
+	} catch (error) {
+		throw new Error(`Sova is not answering at ${sovaURL()}: subagents run as Sova sessions (${error instanceof Error ? error.message : String(error)})`);
 	}
-
-	const command = [
-		"env",
-		`PI_SUBAGENT_RUN_DIR=${metadata.runDir}`,
-		launcher,
-		"--session",
-		metadata.sessionFile,
-		"--provider",
-		metadata.provider,
-		"--model",
-		metadata.model,
-		"--thinking",
-		metadata.thinking,
-		...(metadata.launchArgs ?? []),
-		...initialArgs,
-	];
-
-	const host = hostSession();
-	if (host) {
-		const placed = updateMetadata(metadata.runDir, { tmuxMode: "window", tmuxSession: host.name }) ?? {
-			...metadata,
-			tmuxMode: "window",
-			tmuxSession: host.name,
-		};
-		const result = spawnSync(
-			"tmux",
-			["new-window", "-d", "-P", "-F", "#{window_id}", "-t", `${host.id}:`, "-n", windowName(placed), "-c", placed.cwd, "--", ...command],
-			{ encoding: "utf8" },
-		);
-		const window = result.stdout?.trim();
-		if (result.status !== 0 || !window) throw new Error(result.stderr.trim() || "Failed to create tmux window");
-		if (spawnSync("tmux", ["set-option", "-w", "-t", window, WINDOW_MARK, placed.handle], { stdio: "ignore" }).status !== 0) {
-			spawnSync("tmux", ["kill-window", "-t", window], { stdio: "ignore" });
-			throw new Error("Failed to mark the subagent window");
-		}
-		return placed;
-	}
-
-	const tmuxSession = `pi-subagent-${metadata.handle}`;
-	const placed = updateMetadata(metadata.runDir, { tmuxMode: undefined, tmuxSession }) ?? {
-		...metadata,
-		tmuxMode: undefined,
-		tmuxSession,
-	};
-	const result = spawnSync(
-		"tmux",
-		["new-session", "-d", "-s", tmuxSession, "-x", "120", "-y", "40", "-c", placed.cwd, "--", ...command],
-		{ encoding: "utf8" },
-	);
-	if (result.status !== 0) throw new Error(result.stderr.trim() || "Failed to create tmux session");
-	return placed;
+	const text = (await response.text()).trim();
+	let json: Record<string, unknown> = {};
+	try { json = JSON.parse(text); } catch { /* a plain-text refusal */ }
+	return { status: response.status, json, text };
 }
 
-export function effectiveRunState(
-	metadata: RunMetadata,
-	isLive: (metadata: RunMetadata) => boolean = runIsLive,
-): RunState {
+/** A session's lock, held by the pi that has it open (a Sova run, or a person's pi). */
+export function sessionLockPath(sessionId: string): string {
+	return join(homedir(), ".cache", "pi", "session-locks", `${sessionId}.lock`);
+}
+
+/** True while a pi holds the session's lock. Read from /proc/locks, so asking never takes the lock from Sova. */
+export function lockHeld(sessionId: string): boolean {
+	let inode: number;
+	try {
+		inode = statSync(sessionLockPath(sessionId)).ino;
+	} catch {
+		return false;
+	}
+	try {
+		return readFileSync("/proc/locks", "utf8").split("\n").some((line) => line.includes("FLOCK") && line.split(/\s+/).some((field) => field.endsWith(`:${inode}`)));
+	} catch {
+		return false;
+	}
+}
+
+/** The transcript of a session, in any project's session directory. */
+export function findSessionFile(sessionId: string): string | undefined {
+	const root = join(getAgentDir(), "sessions");
+	let dirs: string[];
+	try { dirs = readdirSync(root); } catch { return undefined; }
+	for (const dir of dirs) {
+		try {
+			const name = readdirSync(join(root, dir)).find((file) => file.endsWith(`_${sessionId}.jsonl`));
+			if (name) return join(root, dir, name);
+		} catch { /* not a directory */ }
+	}
+	return undefined;
+}
+
+/** The run with its transcript path, once a Sova child's first run has written it. */
+export function resolveRun(metadata: RunMetadata): RunMetadata {
+	if (!metadata.sova || metadata.sessionFile || !metadata.childSessionId) return metadata;
+	const sessionFile = findSessionFile(metadata.childSessionId);
+	return sessionFile ? (updateMetadata(metadata.runDir, { sessionFile }) ?? { ...metadata, sessionFile }) : metadata;
+}
+
+/** The leaf of a transcript's active branch now, so the next result is read after it. */
+export function transcriptLeaf(sessionFile: string): string | null {
+	return readBranch(sessionFile).at(-1)?.id ?? null;
+}
+
+/** A Sova child's process is a run under its session lock; an older tmux child's is its pid. */
+export function runIsLive(metadata: RunMetadata): boolean {
+	if (metadata.sova) return !!metadata.childSessionId && lockHeld(metadata.childSessionId);
+	return !!metadata.pid && pidIsLive(metadata.pid);
+}
+
+/** Where to watch the child: its Sova page, or an older child's process. */
+export function runLocation(metadata: RunMetadata): string {
+	if (metadata.sova) return `Page: ${metadata.page || `${sovaURL()}/#/s/${metadata.childSessionId}`}`;
+	return `Process: ${metadata.pid ?? "unknown"} (a child from before Sova ran subagents)`;
+}
+
+/** Stop the child's work: Sova stops a Sova child's run; an older child's process gets SIGTERM. */
+export async function stopRun(metadata: RunMetadata): Promise<void> {
+	if (metadata.sova) {
+		if (!metadata.childSessionId) return;
+		const answer = await sova(`/mcp/sessions/${metadata.childSessionId}/stop`);
+		// 409: nothing is running, so there is nothing to stop.
+		if (answer.status !== 200 && answer.status !== 409) throw new Error(`Sova refused the stop (${answer.status}): ${answer.text}`);
+		return;
+	}
+	if (metadata.pid && pidIsLive(metadata.pid)) {
+		try { process.kill(metadata.pid, "SIGTERM"); } catch { /* gone meanwhile */ }
+	}
+}
+
+export function effectiveRunState(metadata: RunMetadata): RunState {
 	if (metadata.state === "error") return "error";
-	if (!isLive(metadata)) return "exited";
-	// Never trust a lifecycle notification over the actual process/pane.
+	if (metadata.sova) {
+		if (runIsLive(metadata)) return "busy";
+		const run = resolveRun(metadata);
+		if (!run.sessionFile) return "starting";
+		// Idle once the logical turn has a final answer and no run holds the session.
+		const { message, reportedOverIntercomAt } = readTurnResult(run);
+		return message || reportedOverIntercomAt ? "idle" : "starting";
+	}
+	if (!runIsLive(metadata)) return "exited";
+	// Never trust a lifecycle notification over the actual process.
 	if (metadata.state === "exited") return "busy";
 	if (metadata.state === "idle" && hasInboxMessages(metadata.runDir)) return "busy";
 	return metadata.state;
@@ -418,7 +349,7 @@ export function listRuns(parentSessionId?: string): RunMetadata[] {
 		const metadata = readMetadata(join(root, entry.name));
 		if (!metadata) continue;
 		if (parentSessionId && metadata.parentSessionId !== parentSessionId) continue;
-		runs.push(metadata);
+		runs.push(resolveRun(metadata));
 	}
 	return runs.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }

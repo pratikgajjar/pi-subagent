@@ -2,24 +2,24 @@
 
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, join, resolve } from "node:path";
 import {
 	assistantText,
 	effectiveRunState,
 	getRunsDir,
 	inboxDir,
-	launchRun,
 	listRuns,
 	readTurnResult,
 	readMetadata,
 	removeRunDir,
-	renameRunWindow,
+	resolveRun,
 	runDisplayName,
 	runIsLive,
 	runLocation,
 	isValidRunName,
-	killRun,
+	sova,
+	stopRun,
+	transcriptLeaf,
 	type InboxMessage,
 	type RunMetadata,
 	updateMetadata,
@@ -28,7 +28,6 @@ import {
 } from "./shared.ts";
 
 const VALID_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-const extensionPath = join(dirname(fileURLToPath(import.meta.url)), "index.ts");
 
 function fail(message: string): never {
 	throw new Error(message);
@@ -68,7 +67,12 @@ function runDirForHandle(handle: string): string {
 function getRun(handle: string): RunMetadata {
 	const metadata = readMetadata(runDirForHandle(handle));
 	if (!metadata) fail(`Unknown subagent: ${handle}`);
-	return metadata;
+	return resolveRun(metadata);
+}
+
+/** A name Sova accepts for a session: letters, digits, '.', '_' and '-'. */
+function sovaName(name: string | undefined, handle: string): string {
+	return (name ?? "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-._]+|-+$/g, "").slice(0, 40) || `sub-${handle}`;
 }
 
 function generateHandle(): string {
@@ -80,8 +84,9 @@ function generateHandle(): string {
 	fail("Could not allocate a unique subagent handle");
 }
 
-function spawnSubagent(args: string[]): void {
+async function spawnSubagent(args: string[]): Promise<void> {
 	if (process.env.PI_SUBAGENT_RUN_DIR) fail("Nested subagents are disabled");
+	if (!process.env.PI_SESSION_ID) fail("spawn runs inside a pi session (PI_SESSION_ID is unset): the child reports to it");
 	let name: string | undefined;
 	let provider = process.env.PI_PROVIDER;
 	let model = process.env.PI_MODEL;
@@ -150,8 +155,8 @@ function spawnSubagent(args: string[]): void {
 		}
 	}
 
-	if (!provider) fail("No provider specified and PI_PROVIDER is not set");
-	if (!model) fail("No model specified and PI_MODEL is not set");
+	provider ||= "auto";
+	model ||= "default";
 	if (!VALID_THINKING_LEVELS.has(thinking)) fail(`Invalid thinking level: ${thinking}`);
 	if (tools !== undefined && !tools.split(",").some((name) => name.trim()))
 		fail("--tools requires at least one tool name");
@@ -160,28 +165,38 @@ function spawnSubagent(args: string[]): void {
 
 	const handle = generateHandle();
 	const runDir = runDirForHandle(handle);
-	const sessionFile = join(runDir, "session.jsonl");
-	const tmuxSession = `pi-subagent-${handle}`;
-	mkdirSync(inboxDir(runDir), { recursive: true, mode: 0o700 });
-	writeFileSync(sessionFile, "", { mode: 0o600 });
-
 	const launchArgs: string[] = [];
 	if (tools) launchArgs.push("--tools", tools);
-	if (noExtensions) launchArgs.push("--no-extensions", "--extension", extensionPath);
+	if (noExtensions) launchArgs.push("--no-extensions");
 	if (noSkills) launchArgs.push("--no-skills");
 	if (noPromptTemplates) launchArgs.push("--no-prompt-templates");
 	if (noContextFiles) launchArgs.push("--no-context-files");
+	const text = [...files.map((file) => `Read ${file}`), ...(prompts.length > 0 ? [`Task:\n${prompts.join("\n\n")}`] : [])].join("\n\n");
+
+	// Sova starts the child as a headless session under this one: it runs as each message arrives,
+	// under its session lock, and each run it finishes comes back here as its own message.
+	const body = { name: sovaName(name, handle), dir: cwd, text, child: true,
+		args: ["--provider", provider, "--model", model, "--thinking", thinking, ...launchArgs] };
+	let answer = await sova("/mcp/sessions", body);
+	if (answer.status === 409 && /holds the name/.test(answer.text)) {
+		answer = await sova("/mcp/sessions", { ...body, name: `${body.name.slice(0, 40)}-${handle}` });
+	}
+	const session = answer.json.session;
+	if (answer.status !== 200 || typeof session !== "string") fail(`Sova did not start the subagent (${answer.status}): ${answer.text}`);
 
 	const now = new Date().toISOString();
 	const metadata: RunMetadata = {
 		version: 1,
 		handle,
 		name,
-		parentSessionId: process.env.PI_SESSION_ID || undefined,
+		parentSessionId: process.env.PI_SESSION_ID,
 		parentSessionFile: process.env.PI_SESSION_FILE || undefined,
-		tmuxSession,
+		childSessionId: session,
+		sova: true,
+		page: typeof answer.json.url === "string" ? answer.json.url : undefined,
+		turnStartId: null,
 		runDir,
-		sessionFile,
+		sessionFile: "",
 		cwd,
 		provider,
 		model,
@@ -195,18 +210,7 @@ function spawnSubagent(args: string[]): void {
 		updatedAt: now,
 	};
 	writeMetadata(metadata);
-
-	const initialArgs = files.map((file) => `@${file}`);
-	if (prompts.length > 0) initialArgs.push(`Task:\n${prompts.join("\n\n")}`);
-	let placed: RunMetadata;
-	try {
-		placed = launchRun(metadata, initialArgs);
-	} catch (error) {
-		removeRunDir(runDir);
-		throw error;
-	}
-
-	process.stdout.write(`Spawned ${runDisplayName(placed)}\nState: busy\n${runLocation(placed)}\n`);
+	process.stdout.write(`Spawned ${runDisplayName(metadata)}\nState: busy\nSession: #s-${session.slice(-7)}\n${runLocation(metadata)}\n`);
 }
 
 function statusSubagent(args: string[]): void {
@@ -223,11 +227,10 @@ function renameSubagent(args: string[]): void {
 	const name = normalizeRunName(args[1]);
 	const updated = updateMetadata(metadata.runDir, { name });
 	if (!updated) fail(`Could not rename subagent: ${metadata.handle}`);
-	renameRunWindow(updated);
 	process.stdout.write(`Renamed ${runDisplayName(updated)}\n`);
 }
 
-function sendSubagent(args: string[]): void {
+async function sendSubagent(args: string[]): Promise<void> {
 	const handle = args.shift();
 	if (!handle) usage();
 	let followUp = false;
@@ -240,6 +243,15 @@ function sendSubagent(args: string[]): void {
 	const message = messageParts.join(" ").trim();
 	if (!message) fail("send requires a message");
 	const metadata = getRun(handle);
+	if (metadata.sova) {
+		// A Sova child gets it as a tell: steered into its run, or a new run once it is idle.
+		const before = effectiveRunState(metadata);
+		if (metadata.sessionFile) updateMetadata(metadata.runDir, { turnStartId: transcriptLeaf(metadata.sessionFile) });
+		const answer = await sova("/tell", { id: `subagent-${handle}-${Date.now()}`, to: metadata.childSessionId, text: message });
+		if (answer.status !== 202 && answer.status !== 200) fail(`Sova did not deliver it (${answer.status}): ${answer.text}`);
+		process.stdout.write(`${before === "busy" ? "Steered" : "Prompted"} ${runDisplayName(metadata)}\n`);
+		return;
+	}
 	if (!runIsLive(metadata)) fail(`${handle} is not running`);
 
 	const queueDir = inboxDir(metadata.runDir);
@@ -275,7 +287,7 @@ async function waitSubagent(args: string[]): Promise<void> {
 		const state = effectiveRunState(metadata);
 		if (state === "error") fail(metadata.error || `${handle} failed`);
 		if (state === "exited") fail(`${handle} exited before finishing`);
-		if (metadata.hasStarted && state === "idle") {
+		if ((metadata.hasStarted || metadata.sova) && state === "idle") {
 			const { message, reportedOverIntercomAt } = readTurnResult(metadata);
 			if (!message && !reportedOverIntercomAt) fail(`${handle} finished without an assistant response`);
 			process.stdout.write(reportedOverIntercomAt
@@ -295,9 +307,9 @@ async function stopSubagent(args: string[]): Promise<void> {
 	if (args.length !== 1) usage();
 	const metadata = getRun(args[0]);
 	const wasRunning = runIsLive(metadata);
-	killRun(metadata);
-	if (wasRunning) await waitForRunShutdown(metadata.runDir);
-	const archived = removeRunDir(metadata.runDir);
+	await stopRun(metadata);
+	if (wasRunning && !metadata.sova) await waitForRunShutdown(metadata.runDir);
+	const archived = removeRunDir(metadata.runDir) ?? (metadata.sessionFile || undefined);
 	process.stdout.write(`Stopped ${runDisplayName(metadata)}\n`);
 	if (archived) process.stdout.write(`Transcript: ${archived}\n`);
 }
@@ -315,6 +327,7 @@ function adoptSubagents(args: string[]): void {
 		runs = [getRun(args[0])];
 	} else usage();
 	if (runs.length === 0) fail("No subagents to adopt");
+	if (runs.some((run) => run.sova)) fail("A Sova subagent reports to the session that started it; message it with tell instead");
 	for (const run of runs) {
 		// Not suspended: its old parent may have failed to stop it, and a suspended run whose pid
 		// is stale gets relaunched on this session's next start, beside the copy still running.
@@ -342,7 +355,7 @@ async function main(): Promise<void> {
 	const command = args.shift();
 	switch (command) {
 		case "spawn":
-			spawnSubagent(args);
+			await spawnSubagent(args);
 			break;
 		case "status":
 			statusSubagent(args);
@@ -351,7 +364,7 @@ async function main(): Promise<void> {
 			renameSubagent(args);
 			break;
 		case "send":
-			sendSubagent(args);
+			await sendSubagent(args);
 			break;
 		case "wait":
 			await waitSubagent(args);

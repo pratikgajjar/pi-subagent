@@ -1,21 +1,21 @@
 # Pi Subagent
 
-Observable, persistent Pi subagents for independent reviews, investigations, and delegated implementation.
+Persistent Pi subagents for independent reviews, investigations, and delegated implementation.
 
-Each subagent runs in tmux with a dedicated Pi JSONL session. When the parent runs inside tmux, the child opens as a detached window in the parent's tmux session, named after the child and marked with the window option `@pi-subagent=<handle>`. Outside tmux, each child gets its own `pi-subagent-<handle>` session. The parent can inspect status, wait for durable results, steer active work, queue follow-ups, or attach directly to the child TUI.
+Each subagent is a headless Pi session that [Sova](https://github.com/pratikgajjar/sova) starts as a child of the session that ran `subagent spawn`. Sova runs it as its messages arrive, under the session's lock, so no terminal hosts it; its Sova page shows it. Each run the child finishes is delivered to its parent as the child's own message, and resumes the parent if it is idle.
 
 ## Requirements
 
 - Pi
 - Node.js 22.19 or newer
-- tmux
+- Sova on the same machine (`SOVA_URL`, default `http://127.0.0.1:7717`)
 
 ## Install
 
 Clone into Pi's global extension directory and expose the CLI on `PATH`:
 
 ```sh
-git clone git@github.com:earendil-works/pi-subagent.git ~/.pi/agent/extensions/subagent
+git clone https://github.com/pratikgajjar/pi-subagent.git ~/.pi/agent/extensions/subagent
 ln -s ../extensions/subagent/subagent.ts ~/.pi/agent/bin/subagent
 ```
 
@@ -23,76 +23,28 @@ Run `/reload` in an existing Pi session. The extension contributes its bundled s
 
 ## Usage
 
-Spawn with a descriptive name using the parent session's provider, model, and thinking level:
-
 ```sh
 subagent spawn --name review --prompt "Review the current diff independently"
-```
-
-Names appear in the parent UI. Generated handles remain the stable identifiers used by management commands.
-
-Override the model configuration when needed:
-
-```sh
-subagent spawn \
-  --provider openai-codex \
-  --model gpt-5.4-mini \
-  --thinking low \
-  --prompt "Find the relevant implementation"
-```
-
-Provide multiple prompt fragments and files:
-
-```sh
-subagent spawn \
-  --file /tmp/spec.md \
-  --prompt "Implement this specification" \
-  --prompt "Run the targeted tests"
-```
-
-Restrict tools for a read-only investigation:
-
-```sh
+subagent spawn --provider openai-codex --model gpt-6.2-sol --thinking low --prompt "Find the relevant implementation"
+subagent spawn --file /tmp/spec.md --prompt "Implement this specification"
 subagent spawn --tools read,grep,find,ls --prompt "Investigate the failure"
 ```
 
-Manage a run by its generated handle:
+Spawn prints the handle, the child's `#s-` tag and its page. Manage a child by its handle:
 
 ```sh
 subagent status a1b2c3
-subagent rename a1b2c3 "error handling review"
-subagent send a1b2c3 "Focus on error handling"
-subagent send a1b2c3 --follow-up "Then summarize"
-subagent wait a1b2c3
-subagent stop a1b2c3
-subagent adopt --from 01a2345   # take over a closed session's children
+subagent rename a1b2c3 "error handling review"   # the name shown here; Sova keeps its session name
+subagent send a1b2c3 "Focus on error handling"   # a tell: steers its run, or starts one
+subagent wait a1b2c3                              # prints its answer once its run ends
+subagent stop a1b2c3                              # stops its run and drops it from list
 subagent list
 ```
 
-Use `/subagent`, or Left on an empty prompt, to select and attach to an active child. The widget below the editor shows a summary line and, while any child works, one row per child: state, time in that state, its last tool call or reply, output tokens and cost.
+`/subagent`, or Left on an empty prompt, lists this session's children and shows the selected one's page. The widget below the editor shows one row per child: state, time in that state, its last tool call or reply, output tokens and cost.
 
-When a child finishes, fails, or exits, the parent receives a `subagent-result` message with the reply and starts a turn if it is idle, so a parent does not need to block on `wait`. Children that finish together arrive in one message; a result that `wait` already printed is not sent again.
+State comes from Sova's session lock and the child's transcript: `busy` while a pi holds the lock, `idle` once the turn has a final answer and none does, `starting` before its first run. Only the session that started a child may stop it, and a child cannot start children; Sova enforces both.
 
-A child is finished only after `agent_settled`, with Pi idle, no queued steering or follow-up messages, and an empty subagent inbox. The check runs after settled handlers return, because another handler can request more work. The parent checks again before delivery. A turn end is not an exit: exit notices require a dead child PID, or a missing/dead tmux pane for older children without a PID.
+Start flags (`--tools`, `--no-extensions`, `--no-skills`, `--no-prompt-templates`, `--no-context-files`, `--thinking`) hold on every run of the child.
 
-Completion reports (including `wait`) avoid repeating a successful intercom `send` or `reply` to the parent in the same logical turn. The check reads the active transcript branch from the turn's starting leaf. Parent targets match the full session ID, a prefix of at least 8 characters, or the parent's session name. Failed sends, asks, other recipients, earlier turns, and failed/aborted final responses do not qualify. Nested intercom calls through codemode are recorded too.
-
-The text rule is mechanical and case-sensitive. Collapse whitespace in both texts, then shorten the report if the final text is empty, is contained in one qualifying intercom message, or is **at most 80 characters and at most 20%** of that message's length. Otherwise keep the full report. A shortened report is one line, with the send time in UTC:
-
-```text
-review finished (reported over intercom at 2026-11-09T22:00:00.000Z)
-```
-
-Existing parents must `/reload` their extensions to pick up completion-report changes. Reload existing children too to get the new queue checks, PID tracking, turn boundaries, and nested-call tracking; newly spawned children use them automatically.
-
-## Isolation
-
-Optional spawn flags:
-
-- `--tools <names>`: comma-separated tool allowlist
-- `--no-extensions`: disable extension discovery while retaining the control bridge
-- `--no-skills`: disable skills
-- `--no-prompt-templates`: disable prompt templates
-- `--no-context-files`: ignore repository instruction files
-
-Nested subagents are disabled. Child sessions do not receive the subagent skill. Children survive `/reload`. When their spawning Pi session quits or is replaced, running children are suspended: the process stops, but transcript and metadata are kept. Resuming that parent session relaunches them idle with their full history. `subagent stop` removes the run metadata, but first moves its transcript into Pi's normal session store under `~/.pi/agent/sessions/` (or `$PI_CODING_AGENT_DIR/sessions/`). The command prints the saved path; use `pi --session <path>` to resume it. Automatic cleanup also keeps transcripts. If archiving fails, including when the destination already exists, cleanup keeps the run directory and reports the error.
+Children spawned before Sova ran them lived in tmux windows. Their metadata is still read: `status`, `list`, `wait` and `stop` (SIGTERM to the child's pid) work on them, and the parent still reports their finish.
