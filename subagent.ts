@@ -171,10 +171,14 @@ async function spawnSubagent(args: string[]): Promise<void> {
 	if (noSkills) launchArgs.push("--no-skills");
 	if (noPromptTemplates) launchArgs.push("--no-prompt-templates");
 	if (noContextFiles) launchArgs.push("--no-context-files");
-	const text = [...files.map((file) => `Read ${file}`), ...(prompts.length > 0 ? [`Task:\n${prompts.join("\n\n")}`] : [])].join("\n\n");
+	// Sova reports only the runs this session asked for; the child learns that here, once.
+	const reports = `Your answer to this message, and to each message I send you, reaches me on its own. ` +
+		`A run that anything else starts (your own wait, a cron, Slack, GitHub, another agent) does not: ` +
+		`tell #s-${process.env.PI_SESSION_ID!.slice(-7)} only what I must act on.`;
+	const text = [...files.map((file) => `Read ${file}`), ...(prompts.length > 0 ? [`Task:\n${prompts.join("\n\n")}`] : []), reports].join("\n\n");
 
 	// Sova starts the child as a headless session under this one: it runs as each message arrives,
-	// under its session lock, and each run it finishes comes back here as its own message.
+	// under its session lock, and each run this session asked for comes back here as its own message.
 	const body = { name: sovaName(name, handle), dir: cwd, text, child: true,
 		args: ["--provider", provider, "--model", model, "--thinking", thinking, ...launchArgs] };
 	let answer = await sova("/mcp/sessions", body);
