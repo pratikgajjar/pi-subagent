@@ -57,7 +57,7 @@ Spawn prints a random handle, the child's `#s-` tag and its page (`Page: <url>`)
 
 ## Completion messages
 
-Each time a child finishes a run, Sova delivers its reply to this session as a message from `subagent <name>`, and resumes this session if it is idle. So after spawning independent children, end your turn when you have nothing else to do; do not block on `wait` or poll `status`. A run you stopped sends nothing.
+When a child finishes a run you asked for (its spawn, or your `send` or `tell`), Sova delivers its reply to this session as a message from `subagent <name>`, and resumes this session if it is idle. A run its own wait, a cron or another agent started sends nothing on its own: the child tells you when you must act. So after spawning independent children, end your turn when you have nothing else to do; do not block on `wait` or poll `status`. A run you stopped sends nothing.
 
 ## Inspect and wait
 

@@ -8,7 +8,7 @@ const packageDir = dirname(fileURLToPath(import.meta.url));
 /**
  * A parent's side of subagents: the skill, the /subagent picker and the widget. A child is a
  * Sova session (subagent spawn asks Sova), so it needs nothing from this extension: Sova runs
- * it under its session lock and delivers each finished run to its parent. Older children ran
+ * it under its session lock and delivers each run its parent asked for to the parent. Older children ran
  * in tmux with PI_SUBAGENT_RUN_DIR set; they get no skill, so they cannot spawn children.
  */
 export default function subagentExtension(pi: ExtensionAPI) {

@@ -2,7 +2,7 @@
 
 Persistent Pi subagents for independent reviews, investigations, and delegated implementation.
 
-Each subagent is a headless Pi session that [Sova](https://github.com/pratikgajjar/sova) starts as a child of the session that ran `subagent spawn`. Sova runs it as its messages arrive, under the session's lock, so no terminal hosts it; its Sova page shows it. Each run the child finishes is delivered to its parent as the child's own message, and resumes the parent if it is idle.
+Each subagent is a headless Pi session that [Sova](https://github.com/pratikgajjar/sova) starts as a child of the session that ran `subagent spawn`. Sova runs it as its messages arrive, under the session's lock, so no terminal hosts it; its Sova page shows it. A run its parent asked for (the spawn, or a `send` or `tell` from the parent, also one steered into a run already working) is delivered to the parent as the child's own message, and resumes the parent if it is idle. A run anything else starts (the child's own wait, a cron, Slack, GitHub, another agent) stays with the child, which `tell`s its parent only what the parent must act on; spawn says so in the child's first message.
 
 ## Requirements
 
