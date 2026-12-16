@@ -15,6 +15,8 @@ subagent spawn --name implementation --prompt "Complete task"
 
 Give each child a short, descriptive name (1–64 characters). Spawn prints a handle (keep it), the child's `#s-` tag and its page. Run it directly, without piping or redirecting its output. Repeat `--prompt` and `--file` as needed; Pi gets all of them in the first turn. `--cwd` defaults to the current directory.
 
+A brief states the outcome and the bar, not steps: what a top expert would find here, what counts as found, and the honest exit (nothing cleared the bar, with what was checked).
+
 The child inherits your provider, model and reasoning level. Pass `--provider`, `--model` or `--thinking` only to choose a different one on purpose; never pass `$PI_PROVIDER`, `$PI_MODEL` or `$PI_REASONING_LEVEL` back explicitly. "auto/fable" or "a fable agent" means `--provider auto --model fable`; the `auto` provider also has `opus` and `default`.
 
 `--tools` is an allowlist across built-in, extension and custom tools; without it the child gets `read`, `bash`, `edit`, `write`. `--tools read,grep,find,ls` is enforced read-only; `bash` can modify files. `--no-extensions`, `--no-skills`, `--no-prompt-templates` and `--no-context-files` isolate an independent run from inherited behaviour; skip `--no-context-files` for implementation, since it drops the repository's AGENTS.md.
