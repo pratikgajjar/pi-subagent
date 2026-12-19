@@ -38,11 +38,11 @@ function usage(): never {
   subagent spawn [--name <name>] [--provider <provider>] [--model <model>] [--thinking <level>]
     [--cwd <dir>] [--tools <names>] [--no-extensions] [--no-skills]
     [--no-prompt-templates] [--no-context-files] (--prompt <text> | --file <path>)...
-  subagent status <handle>
-  subagent rename <handle> <name>
-  subagent send <handle> [--follow-up] <message>
-  subagent wait <handle> [--timeout <seconds>]
-  subagent stop <handle>
+  subagent status <handle|name>
+  subagent rename <handle|name> <name>
+  subagent send <handle|name> [--follow-up] <message>
+  subagent wait <handle|name> [--timeout <seconds>]
+  subagent stop <handle|name>
   subagent adopt (<handle> | --from <parent-session-id>)
   subagent list`);
 }
@@ -64,10 +64,16 @@ function runDirForHandle(handle: string): string {
 	return join(getRunsDir(), handle);
 }
 
-function getRun(handle: string): RunMetadata {
-	const metadata = readMetadata(runDirForHandle(handle));
-	if (!metadata) fail(`Unknown subagent: ${handle}`);
-	return resolveRun(metadata);
+/** A run by its handle, or by the name `list` shows when this session has exactly one run so named. */
+function getRun(ref: string): RunMetadata {
+	if (/^[a-z0-9]+$/.test(ref)) {
+		const metadata = readMetadata(runDirForHandle(ref));
+		if (metadata) return resolveRun(metadata);
+	}
+	const named = listRuns(process.env.PI_SESSION_ID || undefined).filter((run) => run.name === ref);
+	if (named.length === 1) return resolveRun(named[0]);
+	if (named.length > 1) fail(`${named.length} subagents are named ${ref}: use a handle (${named.map((run) => run.handle).join(", ")})`);
+	fail(`Unknown subagent: ${ref}`);
 }
 
 /** A name Sova accepts for a session: letters, digits, '.', '_' and '-'. */
