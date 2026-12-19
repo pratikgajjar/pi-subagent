@@ -23,7 +23,7 @@ The child inherits your provider, model and reasoning level. Pass `--provider`, 
 
 ## Results
 
-A child is a session of its own: it outlives its turn, your `/reload` and your quitting, and a new message resumes it with its history. When a child finishes a run you asked for (its spawn, or your `send` or `tell`), Sova delivers its reply here as a message from `subagent <name>` and resumes this session if it is idle. A run its own wait, a cron or another agent started sends nothing on its own: the child tells you when you must act. A run you stopped sends nothing. So after spawning, end your turn when nothing else is left.
+A child is a session of its own: it outlives its turn, your `/reload` and your quitting, and a new message resumes it with its history. When a child finishes work you asked for (its spawn, or your `send` or `tell`) with no wait of its own left, Sova delivers its last answer here once, as a message from `subagent <name>`, and resumes this session if it is idle. A run that ends parked on the child's own wait sends nothing; the run that finishes reports. Other runs (a cron, another agent) send nothing: the child tells you only a question or a failure. A run you stopped sends nothing. So after spawning, end your turn when nothing else is left.
 
 `subagent wait <handle>` is only for an answer you need within this turn: run it directly, with a bash timeout above its 1800-second deadline. `subagent status <handle>` and `subagent list` show state and handles.
 

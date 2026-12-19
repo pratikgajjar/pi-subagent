@@ -177,10 +177,10 @@ async function spawnSubagent(args: string[]): Promise<void> {
 	if (noSkills) launchArgs.push("--no-skills");
 	if (noPromptTemplates) launchArgs.push("--no-prompt-templates");
 	if (noContextFiles) launchArgs.push("--no-context-files");
-	// Sova reports only the runs this session asked for; the child learns that here, once.
-	const reports = `Your answer to this message, and to each message I send you, reaches me on its own. ` +
-		`A run that anything else starts (your own wait, a cron, Slack, GitHub, another agent) does not: ` +
-		`tell #s-${process.env.PI_SESSION_ID!.slice(-7)} only what I must act on.`;
+	// Sova reports the work this session asked for once, when it ends with no wait of the child's left.
+	const reports = `Your answer to this message, and to each message I send you, reaches me on its own ` +
+		`once that work ends with no wait of yours left: end it with the result and its file path. ` +
+		`Never tell me progress or that result; tell #s-${process.env.PI_SESSION_ID!.slice(-7)} only a question I must answer or a failure that blocks you.`;
 	const text = [...files.map((file) => `Read ${file}`), ...(prompts.length > 0 ? [`Task:\n${prompts.join("\n\n")}`] : []), reports].join("\n\n");
 
 	// Sova starts the child as a headless session under this one: it runs as each message arrives,
