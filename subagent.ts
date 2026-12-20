@@ -184,7 +184,7 @@ async function spawnSubagent(args: string[]): Promise<void> {
 	const text = [...files.map((file) => `Read ${file}`), ...(prompts.length > 0 ? [`Task:\n${prompts.join("\n\n")}`] : []), reports].join("\n\n");
 
 	// Sova starts the child as a headless session under this one: it runs as each message arrives,
-	// under its session lock, and each run this session asked for comes back here as its own message.
+	// and each run this session asked for comes back here as its own message.
 	const body = { name: sovaName(name, handle), dir: cwd, text, child: true,
 		args: ["--provider", provider, "--model", model, "--thinking", thinking, ...launchArgs] };
 	let answer = await sova("/mcp/sessions", body);

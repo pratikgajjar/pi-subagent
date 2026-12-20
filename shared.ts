@@ -7,7 +7,6 @@ import {
 	readdirSync,
 	renameSync,
 	rmSync,
-	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -244,26 +243,6 @@ export async function sova(path: string, body?: unknown): Promise<{ status: numb
 	return { status: response.status, json, text };
 }
 
-/** A session's lock, held by the pi that has it open (a Sova run, or a person's pi). */
-export function sessionLockPath(sessionId: string): string {
-	return join(homedir(), ".cache", "pi", "session-locks", `${sessionId}.lock`);
-}
-
-/** True while a pi holds the session's lock. Read from /proc/locks, so asking never takes the lock from Sova. */
-export function lockHeld(sessionId: string): boolean {
-	let inode: number;
-	try {
-		inode = statSync(sessionLockPath(sessionId)).ino;
-	} catch {
-		return false;
-	}
-	try {
-		return readFileSync("/proc/locks", "utf8").split("\n").some((line) => line.includes("FLOCK") && line.split(/\s+/).some((field) => field.endsWith(`:${inode}`)));
-	} catch {
-		return false;
-	}
-}
-
 /** The transcript of a session, in any project's session directory. */
 export function findSessionFile(sessionId: string): string | undefined {
 	const root = join(getAgentDir(), "sessions");
@@ -295,8 +274,7 @@ export function transcriptLeaf(sessionFile: string): string | null {
 export function runIsLive(metadata: RunMetadata): boolean {
 	if (metadata.sova) {
 		if (!metadata.childSessionId) return false;
-		const sova = storedSession(metadata.childSessionId, Number.MAX_SAFE_INTEGER);
-		return sova ? sova.live : lockHeld(metadata.childSessionId);
+		return storedSession(metadata.childSessionId, Number.MAX_SAFE_INTEGER)?.live ?? false;
 	}
 	return !!metadata.pid && pidIsLive(metadata.pid);
 }
