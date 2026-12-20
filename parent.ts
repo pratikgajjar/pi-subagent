@@ -186,7 +186,13 @@ export function registerParent(pi: ExtensionAPI): void {
 		const ctx = context;
 		if (!ctx) return;
 		const now = Date.now();
-		const runs = listRuns(ctx.sessionManager.getSessionId()).map((run) => ({ run, state: effectiveRunState(run) }));
+		// Sova reports a Sova child itself, so only the terminal's widget reads
+		// one. Under Sova (rpc) nothing draws it: there each read only blocked
+		// this pi, a sync curl per child and another for its whole transcript,
+		// every second, for every child the session ever started.
+		const runs = listRuns(ctx.sessionManager.getSessionId())
+			.filter((run) => ctx.mode === "tui" || !run.sova)
+			.map((run) => ({ run, state: effectiveRunState(run) }));
 		for (const { run, state } of runs) {
 			if (run.sova) continue; // Sova delivers its report
 			const previous = seen.get(run.handle);
