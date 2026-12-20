@@ -257,9 +257,11 @@ export function findSessionFile(sessionId: string): string | undefined {
 	return undefined;
 }
 
-/** The run with its transcript: a file once a Sova child's first run has written it, or Sova's store. */
+/** The run with its transcript: a file once a Sova child's first run has written it, or Sova's store, where the file may move later. */
 export function resolveRun(metadata: RunMetadata): RunMetadata {
-	if (!metadata.sova || metadata.sessionFile || !metadata.childSessionId) return metadata;
+	if (!metadata.sova || !metadata.childSessionId) return metadata;
+	// A file Sova has since moved to its store (renamed <file>.stored) is found again.
+	if (metadata.sessionFile && (metadata.sessionFile.startsWith(STORED) || existsSync(metadata.sessionFile))) return metadata;
 	const sessionFile = findSessionFile(metadata.childSessionId)
 		?? (storedSession(metadata.childSessionId, Number.MAX_SAFE_INTEGER)?.stored ? STORED + metadata.childSessionId : undefined);
 	return sessionFile ? (updateMetadata(metadata.runDir, { sessionFile }) ?? { ...metadata, sessionFile }) : metadata;
