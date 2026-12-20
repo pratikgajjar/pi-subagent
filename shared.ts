@@ -11,6 +11,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -277,10 +278,11 @@ export function findSessionFile(sessionId: string): string | undefined {
 	return undefined;
 }
 
-/** The run with its transcript path, once a Sova child's first run has written it. */
+/** The run with its transcript: a file once a Sova child's first run has written it, or Sova's store. */
 export function resolveRun(metadata: RunMetadata): RunMetadata {
 	if (!metadata.sova || metadata.sessionFile || !metadata.childSessionId) return metadata;
-	const sessionFile = findSessionFile(metadata.childSessionId);
+	const sessionFile = findSessionFile(metadata.childSessionId)
+		?? (storedSession(metadata.childSessionId, Number.MAX_SAFE_INTEGER)?.stored ? STORED + metadata.childSessionId : undefined);
 	return sessionFile ? (updateMetadata(metadata.runDir, { sessionFile }) ?? { ...metadata, sessionFile }) : metadata;
 }
 
@@ -289,9 +291,13 @@ export function transcriptLeaf(sessionFile: string): string | null {
 	return readBranch(sessionFile).at(-1)?.id ?? null;
 }
 
-/** A Sova child's process is a run under its session lock; an older tmux child's is its pid. */
+/** A Sova child is live while Sova has a pi on it (a run or a terminal); an older tmux child's is its pid. */
 export function runIsLive(metadata: RunMetadata): boolean {
-	if (metadata.sova) return !!metadata.childSessionId && lockHeld(metadata.childSessionId);
+	if (metadata.sova) {
+		if (!metadata.childSessionId) return false;
+		const sova = storedSession(metadata.childSessionId, Number.MAX_SAFE_INTEGER);
+		return sova ? sova.live : lockHeld(metadata.childSessionId);
+	}
 	return !!metadata.pid && pidIsLive(metadata.pid);
 }
 
@@ -382,10 +388,29 @@ function isAssistantEntry(entry: SessionEntry): entry is AssistantEntry {
 	return (entry.message as Record<string, unknown>).role === "assistant";
 }
 
+/** Sova's name for a session it keeps in its store rather than a JSONL file. */
+export const STORED = "sova-store:";
+
+/**
+ * A session on Sova's store, read from entry `from` on, and whether a pi has
+ * it now (a run or a terminal). Undefined when Sova keeps no store. Sync,
+ * like the file reads it stands in for.
+ */
+export function storedSession(sessionId: string, from = 0): { stored: boolean; live: boolean; entries: string[]; next: number } | undefined {
+	try {
+		const out = execFileSync("curl", ["-sf", "--max-time", "10", "-H", "Content-Type: application/json", "-d", JSON.stringify({ session: sessionId, from }), `${sovaURL()}/kv/session`], { encoding: "utf8", maxBuffer: 1 << 30 });
+		return JSON.parse(out);
+	} catch {
+		return undefined;
+	}
+}
+
 function readBranch(sessionFile: string): SessionEntry[] {
 	let content: string;
 	try {
-		content = readFileSync(sessionFile, "utf8");
+		content = sessionFile.startsWith(STORED)
+			? (storedSession(sessionFile.slice(STORED.length))?.entries ?? []).join("\n")
+			: readFileSync(sessionFile, "utf8");
 	} catch {
 		return [];
 	}

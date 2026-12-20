@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import type { RunMetadata, RunState } from "./shared.ts";
+import { STORED, storedSession, type RunMetadata, type RunState } from "./shared.ts";
 
 /** What the parent widget shows for one child, read from its session file. */
 export interface RunActivity {
@@ -62,6 +62,13 @@ export class ActivityTracker {
 		if (!cache || cache.file !== run.sessionFile) {
 			cache = { file: run.sessionFile, offset: 0, remainder: "", outputTokens: 0, cost: 0 };
 			this.caches.set(run.handle, cache);
+		}
+		if (cache.file.startsWith(STORED)) {
+			// A child on Sova's store: offset counts its entries.
+			const read = storedSession(cache.file.slice(STORED.length), cache.offset);
+			for (const line of read?.entries ?? []) applyEntry(cache, line);
+			cache.offset = read?.next ?? cache.offset;
+			return cache;
 		}
 		let size: number;
 		try {
