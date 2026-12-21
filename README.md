@@ -48,3 +48,7 @@ State comes from Sova's session lock and the child's transcript: `busy` while a 
 Start flags (`--tools`, `--no-extensions`, `--no-skills`, `--no-prompt-templates`, `--no-context-files`, `--thinking`) hold on every run of the child.
 
 Children spawned before Sova ran them lived in tmux windows. Their metadata is still read: `status`, `list`, `wait` and `stop` (SIGTERM to the child's pid) work on them, and the parent still reports their finish.
+
+## License
+
+A fork of [badlogic/pi-subagent](https://github.com/badlogic/pi-subagent) by Mario Zechner. Pratik Gajjar's changes are MIT ([LICENSE](LICENSE)); Mario's six upstream commits carry no license, and this repo grants none for them.
