@@ -256,9 +256,17 @@ async function sendSubagent(args: string[]): Promise<void> {
 	if (metadata.sova) {
 		// A Sova child gets it as a tell: steered into its run, or a new run once it is idle.
 		const before = effectiveRunState(metadata);
-		if (metadata.sessionFile) updateMetadata(metadata.runDir, { turnStartId: transcriptLeaf(metadata.sessionFile) });
+		const turnStartId = metadata.sessionFile ? transcriptLeaf(metadata.sessionFile) : undefined;
 		const answer = await sova("/tell", { id: `subagent-${handle}-${Date.now()}`, to: metadata.childSessionId, text: message });
 		if (answer.status !== 202 && answer.status !== 200) fail(`Sova did not deliver it (${answer.status}): ${answer.text}`);
+		// 202 also answers a message Sova only stored: held goes out when this run ends, kept or dropped never does.
+		const { status, reason } = answer.json;
+		if (status === "held") {
+			process.stdout.write(`Not yet delivered to ${runDisplayName(metadata)}: ${reason}\n`);
+			return;
+		}
+		if (status !== "accepted" && status !== "duplicate") fail(`${runDisplayName(metadata)} did not get it: ${reason || answer.text}`);
+		if (turnStartId !== undefined) updateMetadata(metadata.runDir, { turnStartId });
 		process.stdout.write(`${before === "busy" ? "Steered" : "Prompted"} ${runDisplayName(metadata)}\n`);
 		return;
 	}
