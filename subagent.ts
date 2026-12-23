@@ -20,6 +20,7 @@ import {
 	sova,
 	sovaURL,
 	stopRun,
+	storedSession,
 	transcriptLeaf,
 	type InboxMessage,
 	type RunMetadata,
@@ -304,7 +305,7 @@ async function waitSubagent(args: string[]): Promise<void> {
 	while (Date.now() < deadline) {
 		const metadata = getRun(handle);
 		const state = effectiveRunState(metadata);
-		if (state === "error") fail(metadata.error || `${handle} failed`);
+		if (state === "error") fail(metadata.error || `${handle} ended without an answer: ${(metadata.childSessionId && storedSession(metadata.childSessionId, Number.MAX_SAFE_INTEGER)?.noAnswer) || "no reason given"}`);
 		if (state === "exited") fail(`${handle} exited before finishing`);
 		if ((metadata.hasStarted || metadata.sova) && state === "idle") {
 			const { message, reportedOverIntercomAt } = readTurnResult(metadata);

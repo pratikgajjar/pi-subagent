@@ -304,12 +304,15 @@ export async function stopRun(metadata: RunMetadata): Promise<void> {
 export function effectiveRunState(metadata: RunMetadata): RunState {
 	if (metadata.state === "error") return "error";
 	if (metadata.sova) {
-		if (runIsLive(metadata)) return "busy";
+		const session = metadata.childSessionId ? storedSession(metadata.childSessionId, Number.MAX_SAFE_INTEGER) : undefined;
+		if (session?.live) return "busy";
 		const run = resolveRun(metadata);
-		if (!run.sessionFile) return "starting";
+		// A child whose pi never started has neither a transcript nor an answer to come.
+		const unanswered = session?.noAnswer ? "error" : "starting";
+		if (!run.sessionFile) return unanswered;
 		// Idle once the logical turn has a final answer and no run holds the session.
 		const { message, reportedOverIntercomAt } = readTurnResult(run);
-		return message || reportedOverIntercomAt ? "idle" : "starting";
+		return message || reportedOverIntercomAt ? "idle" : unanswered;
 	}
 	if (!runIsLive(metadata)) return "exited";
 	// Never trust a lifecycle notification over the actual process.
@@ -371,12 +374,21 @@ function isAssistantEntry(entry: SessionEntry): entry is AssistantEntry {
 /** Sova's name for a session it keeps in its store rather than a JSONL file. */
 export const STORED = "sova-store:";
 
+export interface StoredSession {
+	stored: boolean;
+	live: boolean;
+	entries: string[];
+	next: number;
+	/** Why the last run ended without an answer, once Sova will not try it again. */
+	noAnswer?: string;
+}
+
 /**
  * A session on Sova's store, read from entry `from` on, and whether a pi has
  * it now (a run or a terminal). Undefined when Sova keeps no store. Sync,
  * like the file reads it stands in for.
  */
-export function storedSession(sessionId: string, from = 0): { stored: boolean; live: boolean; entries: string[]; next: number } | undefined {
+export function storedSession(sessionId: string, from = 0): StoredSession | undefined {
 	try {
 		const out = execFileSync("curl", ["-sf", "--max-time", "10", "-H", "Content-Type: application/json", "-d", JSON.stringify({ session: sessionId, from }), `${sovaURL()}/kv/session`], { encoding: "utf8", maxBuffer: 1 << 30 });
 		return JSON.parse(out);
