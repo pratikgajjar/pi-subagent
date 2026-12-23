@@ -18,6 +18,7 @@ import {
 	runLocation,
 	isValidRunName,
 	sova,
+	sovaURL,
 	stopRun,
 	transcriptLeaf,
 	type InboxMessage,
@@ -42,7 +43,7 @@ function usage(): never {
   subagent rename <handle|name> <name>
   subagent send <handle|name> [--follow-up] <message>
   subagent wait <handle|name> [--timeout <seconds>]
-  subagent stop <handle|name>
+  subagent stop <handle|name|#s-tag|session id>
   subagent adopt (<handle> | --from <parent-session-id>)
   subagent list`);
 }
@@ -321,8 +322,37 @@ async function waitSubagent(args: string[]): Promise<void> {
 	fail(`Timed out after ${timeoutSeconds}s waiting for ${handle}`);
 }
 
+/** The session a full id or an #s- tag names, unless it is a child `list` shows; undefined for a handle or a name. */
+async function startedSession(ref: string): Promise<string | undefined> {
+	const tag = /^#?s-([0-9a-f]{7})$/.exec(ref)?.[1];
+	const id = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ref) ? ref : undefined;
+	if (!tag && !id) return undefined;
+	const child = listRuns(process.env.PI_SESSION_ID || undefined).find((run) => run.childSessionId && (id ? run.childSessionId === id : run.childSessionId.endsWith(tag!)));
+	if (child) fail(`${ref} is your subagent ${runDisplayName(child)}: use its handle`);
+	if (id) return id;
+	const response = await fetch(`${sovaURL()}/agents?limit=2000`);
+	if (!response.ok) fail(`Sova could not look up ${ref} (${response.status})`);
+	const { agents } = (await response.json()) as { agents: { session: string; tag: string }[] };
+	const sessions = agents.filter((agent) => agent.tag === `#s-${tag}`).map((agent) => agent.session);
+	if (sessions.length !== 1) fail(`${ref} names ${sessions.length || "no"} sessions here: use the full session id`);
+	return sessions[0];
+}
+
+/** Stop the run of a session this one started with `pane`: Sova says whether it may, and the session lives on. */
+async function stopSession(ref: string, session: string): Promise<void> {
+	const answer = await sova(`/mcp/sessions/${session}/stop`);
+	if (answer.status === 409) process.stdout.write(`${ref}: ${answer.text}\n`);
+	else if (answer.status !== 200) fail(`Sova refused the stop (${answer.status}): ${answer.text}`);
+	else process.stdout.write(`Stopped the run of ${ref}${answer.json.retired ? "" : "; a message starts it again"}\n`);
+}
+
 async function stopSubagent(args: string[]): Promise<void> {
 	if (args.length !== 1) usage();
+	const session = await startedSession(args[0]);
+	if (session) {
+		await stopSession(args[0], session);
+		return;
+	}
 	const metadata = getRun(args[0]);
 	const wasRunning = runIsLive(metadata);
 	await stopRun(metadata);

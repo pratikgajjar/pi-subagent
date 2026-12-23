@@ -33,7 +33,7 @@ A child is a session of its own: it outlives its turn, your `/reload` and your q
 subagent send <handle> "message"                # idle: a new prompt; busy: steers
 subagent send <handle> --follow-up "message"    # busy: runs after the current work
 subagent rename <handle> "new name"
-subagent stop <handle>
+subagent stop <handle>                          # or the #s- tag of a session you started with pane
 ```
 
 `send` is a `tell` to the child; `tell` with its `#s-` tag works the same. Stop each child once its result is used: this stops its run (only the session that started it may) and drops it from `list`; its transcript stays in Pi's session store. `/subagent`, or Left on an empty prompt, lists this session's children.
