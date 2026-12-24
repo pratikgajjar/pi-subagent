@@ -196,6 +196,9 @@ async function spawnSubagent(args: string[]): Promise<void> {
 	const session = answer.json.session;
 	if (answer.status !== 200 || typeof session !== "string") fail(`Sova did not start the subagent (${answer.status}): ${answer.text}`);
 
+	// Sova runs it on auto/default when the asked model is at its limit for hours, and says so.
+	const note = typeof answer.json.note === "string" ? answer.json.note : "";
+
 	const now = new Date().toISOString();
 	const metadata: RunMetadata = {
 		version: 1,
@@ -210,8 +213,8 @@ async function spawnSubagent(args: string[]): Promise<void> {
 		runDir,
 		sessionFile: "",
 		cwd,
-		provider,
-		model,
+		provider: note ? "auto" : provider,
+		model: note ? "default" : model,
 		thinking,
 		launchArgs,
 		state: "starting",
@@ -222,7 +225,7 @@ async function spawnSubagent(args: string[]): Promise<void> {
 		updatedAt: now,
 	};
 	writeMetadata(metadata);
-	process.stdout.write(`Spawned ${runDisplayName(metadata)}\nState: busy\nSession: #s-${session.slice(-7)}\n${runLocation(metadata)}\n`);
+	process.stdout.write(`Spawned ${runDisplayName(metadata)}\nState: busy\nSession: #s-${session.slice(-7)}\n${runLocation(metadata)}\n${note ? `${note}\n` : ""}`);
 }
 
 function statusSubagent(args: string[]): void {
