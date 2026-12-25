@@ -58,11 +58,6 @@ export interface RunMetadata {
 	error?: string;
 }
 
-export interface InboxMessage {
-	message: string;
-	delivery: "auto" | "followUp";
-}
-
 interface SessionEntry {
 	type: string;
 	id: string;
@@ -95,10 +90,6 @@ export function getRunsDir(): string {
 
 export function metadataPath(runDir: string): string {
 	return join(runDir, "metadata.json");
-}
-
-export function inboxDir(runDir: string): string {
-	return join(runDir, "inbox");
 }
 
 export function isValidRunName(value: unknown): value is string {
@@ -267,11 +258,6 @@ export function resolveRun(metadata: RunMetadata): RunMetadata {
 	return sessionFile ? (updateMetadata(metadata.runDir, { sessionFile }) ?? { ...metadata, sessionFile }) : metadata;
 }
 
-/** The leaf of a transcript's active branch now, so the next result is read after it. */
-export function transcriptLeaf(sessionFile: string): string | null {
-	return readBranch(sessionFile).at(-1)?.id ?? null;
-}
-
 /** A Sova child is live while Sova has a pi on it (a run or a terminal); an older tmux child's is its pid. */
 export function runIsLive(metadata: RunMetadata): boolean {
 	if (metadata.sova) {
@@ -317,16 +303,7 @@ export function effectiveRunState(metadata: RunMetadata): RunState {
 	if (!runIsLive(metadata)) return "exited";
 	// Never trust a lifecycle notification over the actual process.
 	if (metadata.state === "exited") return "busy";
-	if (metadata.state === "idle" && hasInboxMessages(metadata.runDir)) return "busy";
 	return metadata.state;
-}
-
-export function hasInboxMessages(runDir: string): boolean {
-	try {
-		return readdirSync(inboxDir(runDir)).some((file) => file.endsWith(".json"));
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code !== "ENOENT";
-	}
 }
 
 export function listRuns(parentSessionId?: string): RunMetadata[] {

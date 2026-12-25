@@ -2,7 +2,7 @@
 
 Persistent Pi subagents for independent reviews, investigations, and delegated implementation.
 
-Each subagent is a headless Pi session that [Sova](https://github.com/pratikgajjar/sova) starts as a child of the session that ran `subagent spawn`. Sova runs it as its messages arrive, under the session's lock, so no terminal hosts it; its Sova page shows it. A run its parent asked for (the spawn, or a `send` or `tell` from the parent, also one steered into a run already working) is delivered to the parent as the child's own message, and resumes the parent if it is idle. A run anything else starts (the child's own wait, a cron, Slack, GitHub, another agent) stays with the child, which `tell`s its parent only what the parent must act on; spawn says so in the child's first message.
+Each subagent is a headless Pi session that [Sova](https://github.com/pratikgajjar/sova) starts as a child of the session that asked for it: an agent in codemode (`skills/subagent`), or `subagent spawn` in a shell. Sova runs it as its messages arrive, under the session's lock, so no terminal hosts it; its Sova page shows it. A run its parent asked for (its start, or a `tell` from the parent, also one steered into a run already working) is delivered to the parent as the child's own message, and resumes the parent if it is idle. A run anything else starts (the child's own wait, a cron, Slack, GitHub, another agent) stays with the child, which `tell`s its parent only what the parent must act on; Sova says so in the child's first message.
 
 ## Requirements
 
@@ -35,13 +35,14 @@ Spawn prints the handle, the child's `#s-` tag and its page. Manage a child by i
 ```sh
 subagent status a1b2c3
 subagent rename a1b2c3 "error handling review"   # the name shown here; Sova keeps its session name
-subagent send a1b2c3 "Focus on error handling"   # a tell: steers its run, or starts one
 subagent wait a1b2c3                              # prints its answer once its run ends
 subagent stop a1b2c3                              # stops its run and drops it from list
 subagent list
 ```
 
-`/subagent`, or Left on an empty prompt, lists this session's children and shows the selected one's page. The widget below the editor shows one row per child: state, time in that state, its last tool call or reply, output tokens and cost.
+An agent messages a child with Sova's `tell`, by the name it gave it.
+
+`/subagent`, or Left on an empty prompt, lists the children `subagent spawn` started from this session and shows the selected one's page. The widget below the editor shows one row per child: state, time in that state, its last tool call or reply, output tokens and cost.
 
 State comes from Sova's session lock and the child's transcript: `busy` while a pi holds the lock, `idle` once the turn has a final answer and none does, `starting` before its first run. Only the session that started a child may stop it, and a child cannot start children; Sova enforces both.
 

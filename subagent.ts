@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import {
 	assistantText,
 	effectiveRunState,
 	getRunsDir,
-	inboxDir,
 	listRuns,
 	readTurnResult,
 	readMetadata,
@@ -21,8 +20,6 @@ import {
 	sovaURL,
 	stopRun,
 	storedSession,
-	transcriptLeaf,
-	type InboxMessage,
 	type RunMetadata,
 	updateMetadata,
 	waitForRunShutdown,
@@ -42,7 +39,6 @@ function usage(): never {
     [--no-prompt-templates] [--no-context-files] (--prompt <text> | --file <path>)...
   subagent status <handle|name>
   subagent rename <handle|name> <name>
-  subagent send <handle|name> [--follow-up] <message>
   subagent wait <handle|name> [--timeout <seconds>]
   subagent stop <handle|name|#s-tag|session id>
   subagent adopt (<handle> | --from <parent-session-id>)
@@ -179,25 +175,19 @@ async function spawnSubagent(args: string[]): Promise<void> {
 	if (noSkills) launchArgs.push("--no-skills");
 	if (noPromptTemplates) launchArgs.push("--no-prompt-templates");
 	if (noContextFiles) launchArgs.push("--no-context-files");
-	// Sova reports the work this session asked for once, when it ends with no wait of the child's left.
-	const reports = `Your answer to this message, and to each message I send you, reaches me on its own ` +
-		`once that work ends with no wait of yours left: end it with the result and its file path. ` +
-		`Never tell me progress or that result; tell #s-${process.env.PI_SESSION_ID!.slice(-7)} only a question I must answer or a failure that blocks you.`;
-	const text = [...files.map((file) => `Read ${file}`), ...(prompts.length > 0 ? [`Task:\n${prompts.join("\n\n")}`] : []), reports].join("\n\n");
+	const text = [...files.map((file) => `Read ${file}`), ...(prompts.length > 0 ? [`Task:\n${prompts.join("\n\n")}`] : [])].join("\n\n");
 
 	// Sova starts the child as a headless session under this one: it runs as each message arrives,
 	// and each run this session asked for comes back here as its own message.
 	const body = { name: sovaName(name, handle), dir: cwd, text, child: true,
 		args: ["--provider", provider, "--model", model, "--thinking", thinking, ...launchArgs] };
-	let answer = await sova("/mcp/sessions", body);
-	if (answer.status === 409 && /holds the name/.test(answer.text)) {
-		answer = await sova("/mcp/sessions", { ...body, name: `${body.name.slice(0, 40)}-${handle}` });
-	}
+	const answer = await sova("/mcp/sessions", body);
 	const session = answer.json.session;
 	if (answer.status !== 200 || typeof session !== "string") fail(`Sova did not start the subagent (${answer.status}): ${answer.text}`);
 
-	// Sova runs it on auto/default when the asked model is at its limit for hours, and says so.
+	// What Sova did otherwise than asked: auto/default for a model at its limit for hours, or another name for a taken one.
 	const note = typeof answer.json.note === "string" ? answer.json.note : "";
+	const fellBack = note.includes("runs on auto/default");
 
 	const now = new Date().toISOString();
 	const metadata: RunMetadata = {
@@ -213,8 +203,8 @@ async function spawnSubagent(args: string[]): Promise<void> {
 		runDir,
 		sessionFile: "",
 		cwd,
-		provider: note ? "auto" : provider,
-		model: note ? "default" : model,
+		provider: fellBack ? "auto" : provider,
+		model: fellBack ? "default" : model,
 		thinking,
 		launchArgs,
 		state: "starting",
@@ -245,50 +235,11 @@ function renameSubagent(args: string[]): void {
 	process.stdout.write(`Renamed ${runDisplayName(updated)}\n`);
 }
 
-async function sendSubagent(args: string[]): Promise<void> {
-	const handle = args.shift();
-	if (!handle) usage();
-	let followUp = false;
-	const messageParts: string[] = [];
-	for (const arg of args) {
-		if (arg === "--follow-up") followUp = true;
-		else if (arg.startsWith("--")) fail(`Unknown send argument: ${arg}`);
-		else messageParts.push(arg);
-	}
-	const message = messageParts.join(" ").trim();
-	if (!message) fail("send requires a message");
-	const metadata = getRun(handle);
-	if (metadata.sova) {
-		// A Sova child gets it as a tell: steered into its run, or a new run once it is idle.
-		const before = effectiveRunState(metadata);
-		const turnStartId = metadata.sessionFile ? transcriptLeaf(metadata.sessionFile) : undefined;
-		const answer = await sova("/tell", { id: `subagent-${handle}-${Date.now()}`, to: metadata.childSessionId, text: message });
-		if (answer.status !== 202 && answer.status !== 200) fail(`Sova did not deliver it (${answer.status}): ${answer.text}`);
-		// 202 also answers a message Sova only stored: held goes out when this run ends, kept or dropped never does.
-		const { status, reason } = answer.json;
-		if (status === "held") {
-			process.stdout.write(`Not yet delivered to ${runDisplayName(metadata)}: ${reason}\n`);
-			return;
-		}
-		if (status !== "accepted" && status !== "duplicate") fail(`${runDisplayName(metadata)} did not get it: ${reason || answer.text}`);
-		if (turnStartId !== undefined) updateMetadata(metadata.runDir, { turnStartId });
-		process.stdout.write(`${before === "busy" ? "Steered" : "Prompted"} ${runDisplayName(metadata)}\n`);
-		return;
-	}
-	if (!runIsLive(metadata)) fail(`${handle} is not running`);
-
-	const queueDir = inboxDir(metadata.runDir);
-	mkdirSync(queueDir, { recursive: true, mode: 0o700 });
-	const id = `${Date.now()}-${randomBytes(4).toString("hex")}`;
-	const target = join(queueDir, `${id}.json`);
-	const temporary = `${target}.tmp`;
-	const payload: InboxMessage = { message, delivery: followUp ? "followUp" : "auto" };
-	writeFileSync(temporary, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
-	renameSync(temporary, target);
-
-	const state = effectiveRunState(metadata);
-	const verb = followUp && state === "busy" ? "Queued follow-up for" : state === "idle" ? "Prompted" : "Steered";
-	process.stdout.write(`${verb} ${runDisplayName(metadata)}\n`);
+/** `send` was a second way to message a child: it answers with the first. */
+function sendSubagent(args: string[]): never {
+	const run = args[0] ? listRuns(process.env.PI_SESSION_ID || undefined).find((run) => run.handle === args[0] || run.name === args[0]) : undefined;
+	const to = run?.childSessionId ? `#s-${run.childSessionId.slice(-7)}` : args[0] || "<its name or #s- tag>";
+	fail(`Nothing was sent: subagent has no send. In codemode: await tools.mcp__s__tell({ to: ${JSON.stringify(to)}, text: "..." })`);
 }
 
 function parseTimeout(args: string[]): number {
@@ -416,7 +367,7 @@ async function main(): Promise<void> {
 			renameSubagent(args);
 			break;
 		case "send":
-			await sendSubagent(args);
+			sendSubagent(args);
 			break;
 		case "wait":
 			await waitSubagent(args);
