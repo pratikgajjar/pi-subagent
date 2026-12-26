@@ -16,7 +16,7 @@ async function stop(ref, status = 200, text = "{}") {
 	const asked = [];
 	const server = createServer((request, response) => {
 		if (request.url.startsWith("/agents")) {
-			response.end(JSON.stringify({ agents: [{ session, tag: "#s-65c454e" }] }));
+			response.end(JSON.stringify({ agents: [], found: request.url.includes("65c454e") ? [{ session, tag: "#s-65c454e" }] : [] }));
 			return;
 		}
 		asked.push(`${request.method} ${request.url} ${request.headers["x-pi-sessionid"]}`);

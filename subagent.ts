@@ -285,10 +285,10 @@ async function startedSession(ref: string): Promise<string | undefined> {
 	const child = listRuns(process.env.PI_SESSION_ID || undefined).find((run) => run.childSessionId && (id ? run.childSessionId === id : run.childSessionId.endsWith(tag!)));
 	if (child) fail(`${ref} is your subagent ${runDisplayName(child)}: use its handle`);
 	if (id) return id;
-	const response = await fetch(`${sovaURL()}/agents?limit=2000`);
+	const response = await fetch(`${sovaURL()}/agents?limit=0&ids=${tag}`);
 	if (!response.ok) fail(`Sova could not look up ${ref} (${response.status})`);
-	const { agents } = (await response.json()) as { agents: { session: string; tag: string }[] };
-	const sessions = agents.filter((agent) => agent.tag === `#s-${tag}`).map((agent) => agent.session);
+	const { found } = (await response.json()) as { found: { session: string; tag: string }[] };
+	const sessions = found.filter((agent) => agent.tag === `#s-${tag}`).map((agent) => agent.session);
 	if (sessions.length !== 1) fail(`${ref} names ${sessions.length || "no"} sessions here: use the full session id`);
 	return sessions[0];
 }
@@ -298,7 +298,7 @@ async function stopSession(ref: string, session: string): Promise<void> {
 	const answer = await sova(`/mcp/sessions/${session}/stop`);
 	if (answer.status === 409) process.stdout.write(`${ref}: ${answer.text}\n`);
 	else if (answer.status !== 200) fail(`Sova refused the stop (${answer.status}): ${answer.text}`);
-	else process.stdout.write(`Stopped the run of ${ref}${answer.json.retired ? "" : "; a message starts it again"}\n`);
+	else process.stdout.write(`Stopped the run of ${ref}${answer.json.archived || answer.json.retired ? "" : "; a message starts it again"}\n`);
 }
 
 async function stopSubagent(args: string[]): Promise<void> {
